@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>イライザ風対話システム</title>
+<style>
+/* 見た目の設定。色は :root の変数を変えるだけで変わります */
+:root{
+  --bg:#fff5f7;
+  --panel:#ffffff;
+  --panel2:#fce8ee;
+  --line:#e8ccd5;
+  --text:#49353d;
+  --muted:#987681;
+  --accent:#c87898;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,"Hiragino Sans","Yu Gothic",Meiryo,sans-serif;background:var(--bg);color:var(--text);line-height:1.6}
+header{padding:14px 24px;border-bottom:1px solid var(--line);background:var(--panel)}
+h1{font-size:17px}
+button{font:inherit;font-size:13px;padding:6px 14px;border-radius:6px;border:1px solid var(--line);background:var(--panel2);color:var(--text);cursor:pointer}
+button.pri{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:700}
+.layout{padding:20px 24px;max-width:720px;margin:0 auto}
+.chat{display:flex;flex-direction:column;height:560px;background:var(--panel);border:1px solid var(--line);border-radius:14px}
+.log{
+  flex:1;
+  overflow-y:auto;
+  padding:14px;
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  background:#fff8fa;
+  border-radius:14px 14px 0 0;
+}
+.msg{max-width:84%;padding:8px 12px;border-radius:12px;font-size:14px;white-space:pre-wrap;word-break:break-word}
+.msg.bot{align-self:flex-start;background:#fff;border:1px solid var(--line)}
+.msg.me{
+  align-self:flex-end;
+  background:#f8dce7;
+  border:1px solid #e8b8ca;
+}
+.msg .who{display:block;font-size:11px;color:var(--muted)}
+.form{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line)}
+.form input{flex:1;font:inherit;font-size:14px;padding:8px 10px;border:2px solid var(--line);border-radius:6px}
+.form input:focus{outline:none;border-color:var(--accent)}
+</style>
+</head>
+<body>
+<header><h1 id="title">イライザ風対話システム</h1></header>
+<div class="layout">
+  <div class="chat">
+    <div class="log" id="log"></div>
+    <form class="form" id="form">
+      <input id="inp" autocomplete="off">
+      <button class="pri" type="submit">送信</button>
+      <button type="button" id="resetBtn">最初から</button>
+    </form>
+  </div>
+</div>
+<!-- 以下は上から順に：①台本 → ②対話エンジン → ③画面 -->
+<script>
+// ============================================================
+//  台本（ここを書き換えて、自分だけのイライザを作ろう）
+// ============================================================
+//  rules      : 規則のリスト。入力が pattern に当てはまると reply を返す
+//    name     : 規則の名前（自分用のメモ。画面には出ない）
+//    priority : 優先度。複数の規則が当てはまったら、数字が大きいものが勝つ
+//    pattern  : 正規表現。例  /(?:不安|心配)/
+//               丸括弧 ( ) で囲んだ部分は reply の {0} に入る
+//               例  /(.+)が好き/  →  reply 'どうして{0}が好きなんですか？'
+//    reply    : 返事。文字列、または ['返事A', '返事B'] のように並べると順番に使う
+//  fallbacks  : どの規則にも当てはまらないときの返事（順番に使う）
+// ============================================================
+
+const SCRIPT = {
+  title: '大学生の悩み相談チャット',
+  greeting: 'こんにちは！最近どうですか？気になっていることや悩んでいることを話してみてください。',
+  placeholder: '例：最近、勉強が大変です',
+
+  rules: [
+    { name: '疲れ', priority: 8,
+      pattern: /(?:疲れ|しんどい|つらい)/,
+      reply: [
+        '最近、何か頑張りすぎていませんか？',
+        'どんなときに疲れを感じますか？',
+        'ゆっくり休む時間は取れていますか？'
+      ] },
+
+    { name: '不安', priority: 8,
+      pattern: /(?:不安|心配|自信がない)/,
+      reply: 'どのようなことに不安を感じていますか？' },
+
+    { name: '勉強', priority: 5,
+      pattern: /(?:勉強|授業|課題|レポート|テスト)/,
+      reply: [
+        '勉強について、特に何が大変ですか？',
+        'どのような勉強方法なら取り組みやすいと思いますか？'
+      ] },
+
+    { name: '苦手', priority: 7,
+      pattern: /([^、。はがもを]+)が苦手/,
+      reply: '{0}が苦手なんですね。どのようなところが難しいと感じますか？' },
+
+    { name: '好き', priority: 6,
+      pattern: /([^、。はがもを]+)が好き/,
+      reply: '{0}が好きなんですね。どんなところが好きですか？' },
+
+    { name: '友達', priority: 6,
+      pattern: /(?:友達|友人|人間関係)/,
+      reply: [
+        '人間関係で何か気になることがありましたか？',
+        'その人とは、どのような関係でいたいですか？'
+      ] },
+
+    { name: '恋愛', priority: 6,
+      pattern: /(?:恋愛|彼氏|彼女|好きな人|片思い)/,
+      reply: '恋愛について、今どのような気持ちですか？' },
+
+    { name: 'アルバイト', priority: 5,
+      pattern: /(?:バイト|アルバイト)/,
+      reply: 'アルバイトは大学生活とうまく両立できていますか？' },
+
+    { name: '就職活動', priority: 6,
+      pattern: /(?:就活|就職|面接|企業|内定)/,
+      reply: [
+        '就職活動で一番気になっていることは何ですか？',
+        'どのような仕事に就きたいと思っていますか？'
+      ] },
+
+    { name: '将来', priority: 5,
+      pattern: /(?:将来|夢|目標|進路)/,
+      reply: '将来、どのような自分になりたいですか？' },
+
+    { name: 'やる気', priority: 7,
+      pattern: /(?:やる気|面倒|めんどくさい)/,
+      reply: 'どのような状況なら、やる気が出ると思いますか？' },
+
+    { name: '睡眠', priority: 6,
+      pattern: /(?:眠い|寝不足|眠れない|睡眠)/,
+      reply: '最近の生活リズムはどうですか？' },
+
+    { name: '楽しい', priority: 5,
+      pattern: /(?:楽しい|楽しかった|嬉しい|うれしい)/,
+      reply: 'それはよかったですね！どんなことがあったのですか？' },
+
+    { name: '趣味', priority: 5,
+      pattern: /(?:趣味|旅行|音楽|映画|スポーツ)/,
+      reply: 'それをしているときは、どんな気持ちになりますか？' },
+
+    { name: '希望', priority: 4,
+      pattern: /(.+)したい/,
+      reply: '{0}したいと思っているんですね。そう思ったきっかけは何ですか？' },
+
+    { name: '挨拶', priority: 2,
+      pattern: /(?:こんにちは|こんばんは|おはよう)/,
+      reply: 'こんにちは！今日はどんな一日でしたか？' },
+
+    { name: '感謝', priority: 9,
+      pattern: /(?:ありがとう|助かった)/,
+      reply: 'どういたしまして。またいつでも話しかけてくださいね。' },
+
+    { name: '終了', priority: 9,
+      pattern: /(?:さようなら|バイバイ|またね)/,
+      reply: 'お話ししてくれてありがとうございました。またお話ししましょう！' }
+  ],
+
+  fallbacks: [
+    'そうなんですね。もう少し詳しく聞かせてください。',
+    'そのことについて、どう感じていますか？',
+    '何かきっかけがあったのでしょうか？',
+    'これからどうしていきたいと思っていますか？',
+    'ほかにも気になっていることはありますか？'
+  ],
+};
+</script>
+<script>
+// ============================================================
+//  対話エンジン（画面とは無関係。入力文字列 → 返事 を決めるだけ）
+//  改良のヒント：respond() の中身を変えると、返事の選び方が変わる
+// ============================================================
+
+class Eliza {
+  constructor(script) {
+    this.script = script;
+    this.reset();
+  }
+
+  // 会話を最初の状態に戻す
+  reset() {
+    this.used = new Map();   // 規則ごとに「何回使ったか」（reply が配列のとき順番に使うため）
+    this.fallbackCount = 0;
+  }
+
+  // 入力文に当てはまる規則を探す。当てはまったものを優先度の高い順に返す
+  findMatches(text) {
+    const hits = [];
+    this.script.rules.forEach((rule, order) => {
+      const m = rule.pattern.exec(text);
+      if (m) hits.push({ rule, order, match: m });
+    });
+    // 優先度が高い順。同じなら台本で先に書いた方
+    hits.sort((a, b) => (b.rule.priority || 0) - (a.rule.priority || 0) || a.order - b.order);
+    return hits;
+  }
+
+  // 入力文に対する返事を返す
+  respond(text) {
+    const hits = this.findMatches(text);
+    if (hits.length === 0) return this.fallback();
+
+    const { rule, match } = hits[0];
+    const reply = this.pick(rule, rule.reply);
+    // 括弧で取り出した部分（なければマッチ全体）を {0} に差し込む
+    const captured = (match[1] ?? match[0]).trim();
+    return reply.split('{0}').join(captured || 'それ');
+  }
+
+  // reply が配列なら、使うたびに次の返事へ進む
+  pick(key, reply) {
+    if (!Array.isArray(reply)) return reply;
+    const n = this.used.get(key) || 0;
+    this.used.set(key, n + 1);
+    return reply[n % reply.length];
+  }
+
+  // どの規則にも当てはまらないときの返事
+  fallback() {
+    const list = this.script.fallbacks;
+    if (!list || list.length === 0) return 'そうなんですね。';
+    return list[this.fallbackCount++ % list.length];
+  }
+}
+</script>
+<script>
+// ============================================================
+//  画面まわり（チャット欄に吹き出しを足すだけ）
+// ============================================================
+
+const eliza = new Eliza(SCRIPT);
+const $log = document.getElementById('log');
+const $form = document.getElementById('form');
+const $input = document.getElementById('inp');
+
+document.title = SCRIPT.title;
+document.getElementById('title').textContent = SCRIPT.title;
+$input.placeholder = SCRIPT.placeholder || '';
+
+// 吹き出しを1つ足す。who は 'me'（自分）か 'bot'（イライザ）
+function addMessage(who, text) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + who;
+  const name = document.createElement('span');
+  name.className = 'who';
+  name.textContent = who === 'me' ? 'あなた' : 'イライザ';
+  div.append(name, text);            // textContent 相当なので HTML は解釈されない
+  $log.appendChild(div);
+  $log.scrollTop = $log.scrollHeight;
+}
+
+function start() {
+  $log.innerHTML = '';
+  eliza.reset();
+  addMessage('bot', SCRIPT.greeting);
+}
+
+$form.addEventListener('submit', e => {
+  e.preventDefault();
+  const text = $input.value.trim();
+  if (!text) return;
+  $input.value = '';
+  addMessage('me', text);
+  addMessage('bot', eliza.respond(text));
+});
+
+document.getElementById('resetBtn').addEventListener('click', start);
+start();
+</script>
+</body>
+</html>
